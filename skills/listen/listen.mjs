@@ -12,9 +12,10 @@
  */
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+import { LISTEN_FOLDER, ownFolder } from '../../scripts/board-stream.mjs'
 
 /** How long a listen session is remembered without a new `start`: a forgotten session never keeps a later one going. */
 export const LISTEN_HOURS = 2
@@ -22,7 +23,7 @@ export const LISTEN_HOURS = 2
 const ID = /^[0-9A-Za-z]+$/
 
 /** The state file of one project folder. */
-export function stateFile(projectDir, { dir = join(tmpdir(), 'plotwork-listen') } = {}) {
+export function stateFile(projectDir, { dir = LISTEN_FOLDER } = {}) {
   const key = createHash('sha256').update(resolve(projectDir)).digest('hex').slice(0, 16)
   return join(dir, `${key}.json`)
 }
@@ -46,7 +47,8 @@ export function startListening(projectDir, board, tab, { now = Date.now(), dir }
   if (problem !== null) return { ok: false, message: problem }
   const file = stateFile(projectDir, dir === undefined ? {} : { dir })
   const state = { board, tab: tab ?? null, startedAt: now, until: now + LISTEN_HOURS * 3_600_000 }
-  mkdirSync(join(file, '..'), { recursive: true, mode: 0o700 })
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+  if (!ownFolder(dirname(file))) return { ok: false, message: `${dirname(file)} belongs to another user of this machine, or others can write in it, so nothing was kept there.` }
   writeFileSync(file, `${JSON.stringify(state)}\n`, { mode: 0o600 })
   return { ok: true, state }
 }
@@ -61,7 +63,7 @@ export function stopListening(projectDir, { dir } = {}) {
 }
 
 /**
- * The board this project listens to, or null: none, unreadable, or older than `LISTEN_HOURS` (which is then forgotten).
+ * The board this project listens to, or null: none, unreadable, in a folder that is not this user's own, or older than `LISTEN_HOURS` (which is then forgotten).
  * @param {string} projectDir
  * @param {{ now?: number, dir?: string }} [options]
  */
@@ -69,6 +71,7 @@ export function readListening(projectDir, { now = Date.now(), dir } = {}) {
   const file = stateFile(projectDir, dir === undefined ? {} : { dir })
   let state
   try {
+    if (!ownFolder(dirname(file))) return null
     state = JSON.parse(readFileSync(file, 'utf8'))
   } catch {
     return null

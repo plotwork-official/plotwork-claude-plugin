@@ -9,9 +9,9 @@
  * connections that never opened (a ticket the server refused looks like that), and stops at the ticket's end.
  */
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 
 /** The subprotocol the stream answers with; the ticket goes second. */
 export const STREAM_PROTOCOL = 'plotwork.listen.v1'
@@ -198,34 +198,52 @@ export class BoardStream {
   }
 }
 
+/** The folder in the system's temporary folder that the listen files are kept in, one for each user of the machine. */
+export const LISTEN_FOLDER = join(tmpdir(), `plotwork-listen${process.getuid === undefined ? '' : `-${process.getuid()}`}`)
+
 /**
- * Where the channel leaves the stream for the monitor: a file in the system's temporary folder, named by a hash of the project's
- * folder, readable by this user only, removed when listening stops. It holds the address, the ticket and its end; never a message.
+ * True when a folder is this user's own and nobody else can write in it. The temporary folder is shared on Linux, so another user can
+ * make a folder of any name there first and leave a stream of their own in it. Windows gives each user a temporary folder.
  */
-export function streamFile(projectDir, { dir = join(tmpdir(), 'plotwork-listen') } = {}) {
+export function ownFolder(folder) {
+  if (process.getuid === undefined) return true
+  const stat = lstatSync(folder, { throwIfNoEntry: false })
+  return stat !== undefined && stat.isDirectory() && stat.uid === process.getuid() && (stat.mode & 0o022) === 0
+}
+
+/**
+ * Where the channel leaves the stream for the monitor: a file in a folder of this user's own in the system's temporary folder, named
+ * by a hash of the project's folder, readable by this user only, removed when listening stops. It holds the address, the ticket and its end; never a message.
+ */
+export function streamFile(projectDir, { dir = LISTEN_FOLDER } = {}) {
   const key = createHash('sha256').update(resolve(projectDir)).digest('hex').slice(0, 16)
   return join(dir, `${key}.stream.json`)
 }
 
+/** Leaves the stream for the monitor; nothing is written when the folder is not this user's own, and the channel listens all the same. */
 export function writeStream(projectDir, stream, options = {}) {
   const file = streamFile(projectDir, options)
-  mkdirSync(join(file, '..'), { recursive: true, mode: 0o700 })
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+  if (!ownFolder(dirname(file))) return
   writeFileSync(file, `${JSON.stringify({ url: stream.url, ticket: stream.ticket, expiresAt: stream.expiresAt })}\n`, { mode: 0o600 })
 }
 
 /**
- * The stream the channel left for this project, or null: none, unreadable, or past its end.
+ * The stream the channel left for this project, or null: none, unreadable, past its end, in a folder that is not this user's own, or
+ * to an address `checkStream` refuses.
  * @param {string} projectDir
- * @param {{ now?: number, dir?: string }} [options]
+ * @param {{ now?: number, dir?: string, env?: Record<string, string | undefined> }} [options]
  */
-export function readStream(projectDir, { now = Date.now(), ...options } = {}) {
+export function readStream(projectDir, { now = Date.now(), env = process.env, ...options } = {}) {
   let value
   try {
-    value = JSON.parse(readFileSync(streamFile(projectDir, options), 'utf8'))
+    const file = streamFile(projectDir, options)
+    if (!ownFolder(dirname(file))) return null
+    value = JSON.parse(readFileSync(file, 'utf8'))
   } catch {
     return null
   }
-  if (typeof value?.url !== 'string' || !checkTicket(value.ticket) || typeof value.expiresAt !== 'number' || now >= value.expiresAt) return null
+  if (typeof value?.url !== 'string' || !checkTicket(value.ticket) || typeof value.expiresAt !== 'number' || now >= value.expiresAt || !checkStream(value.url, env).ok) return null
   return { url: value.url, ticket: value.ticket, expiresAt: value.expiresAt }
 }
 

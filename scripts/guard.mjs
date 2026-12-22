@@ -142,7 +142,8 @@ export function insteadOf(found) {
 export function guardAnswer(found, mode) {
   if (found.length === 0 || mode === 'allow') return undefined
   const reason = insteadOf(found)
-  if (mode === 'warn') return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', additionalContext: reason } }
+  /* No decision: `allow` would skip the person's own permission prompt for the write. */
+  if (mode === 'warn') return { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: reason } }
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }
 }
 
